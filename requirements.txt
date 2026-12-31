@@ -4,3 +4,5 @@ pandas
 matplotlib
 scikit-learn
 reportlab
+streamlit-geolocation==0.0.10
+
