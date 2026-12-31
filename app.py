@@ -8,6 +8,7 @@ from sklearn.model_selection import train_test_split
 from sklearn.metrics import mean_absolute_error, r2_score
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
+from streamlit_geolocation import streamlit_geolocation
 import tempfile
 import os
 
@@ -110,7 +111,7 @@ def create_pdf(vehicle_id, trip, predicted, start_soc, final_soc, shared, donor_
 # -------------------- Page header and inputs --------------------
 st.title("⚡ VoltLink AI")
 st.subheader("Intelligent EV energy-sharing command center")
-st.caption("Synthetic sample fleet · ML-based energy estimates · simulated energy sharing. No live GPS or physical battery transfer.")
+st.caption("VoltLink AI · ML-based energy estimates · browser GPS tracking for your device · simulated sample fleet and energy sharing.")
 
 with st.sidebar:
     st.header("Trip analysis inputs")
@@ -149,7 +150,8 @@ if run_analysis or "analysis_receiver" not in st.session_state or st.session_sta
 
 tabs = st.tabs([
     "AI battery prediction", "Vehicle matching", "Route intelligence",
-    "Battery health & security", "Energy report", "EV-to-EV energy sharing"
+    "Battery health & security", "Energy report", "EV-to-EV energy sharing",
+    "Live EV location tracking"
 ])
 
 # -------------------- Tab 1: Prediction --------------------
@@ -301,3 +303,95 @@ with tabs[5]:
                     )
                     with open(receipt_path, "rb") as receipt:
                         st.download_button("Download transfer receipt (PDF)", receipt, "voltlink_transfer_receipt.pdf", "application/pdf")
+
+
+# -------------------- Tab 7: Live GPS tracking --------------------
+with tabs[6]:
+    st.markdown("## Live EV location tracking")
+    st.write(
+        "Use the GPS-enabled phone or computer connected to the EV to share its current "
+        "location with this dashboard. Allow location permission when your browser asks."
+    )
+    st.info(
+        "This feature reads the location of the device running the browser. The eight EVs "
+        "already in this prototype remain sample vehicles with fixed illustrative coordinates. "
+        "To track multiple real EVs simultaneously, each vehicle must send GPS data to a shared backend."
+    )
+
+    tracked_status = st.selectbox(
+        "Status of the device you are tracking",
+        ["Moving", "Available", "Charging", "Stopped"],
+        index=0,
+        key="live_gps_vehicle_status"
+    )
+
+    gps_result = streamlit_geolocation()
+
+    gps_valid = (
+        isinstance(gps_result, dict)
+        and gps_result.get("latitude") is not None
+        and gps_result.get("longitude") is not None
+    )
+
+    if gps_valid:
+        live_lat = float(gps_result["latitude"])
+        live_lon = float(gps_result["longitude"])
+        accuracy = gps_result.get("accuracy")
+        speed_mps = gps_result.get("speed")
+        heading = gps_result.get("heading")
+
+        st.success("GPS location received from this device.")
+        gps_col1, gps_col2, gps_col3 = st.columns(3)
+        gps_col1.metric("Latitude", f"{live_lat:.6f}")
+        gps_col2.metric("Longitude", f"{live_lon:.6f}")
+        gps_col3.metric("Tracking status", tracked_status)
+
+        if accuracy is not None:
+            st.caption(f"Reported GPS accuracy: approximately {float(accuracy):.1f} metres.")
+        if speed_mps is not None:
+            st.caption(f"Device speed: {float(speed_mps) * 3.6:.1f} km/h (when provided by the device).")
+        if heading is not None:
+            st.caption(f"Heading: {float(heading):.0f}°.")
+
+        live_vehicle = pd.DataFrame([{
+            "Vehicle": "Your device / tracked EV",
+            "latitude": live_lat,
+            "longitude": live_lon,
+            "Status": tracked_status
+        }])
+        sample_map = vehicles[["vehicle_id", "latitude", "longitude", "available"]].copy()
+        sample_map = sample_map.rename(columns={"vehicle_id": "Vehicle"})
+        sample_map["Status"] = np.where(sample_map["available"] == 1, "Sample - available", "Sample - unavailable")
+        map_data = pd.concat(
+            [live_vehicle, sample_map[["Vehicle", "latitude", "longitude", "Status"]]],
+            ignore_index=True
+        )
+
+        st.markdown("### Live device and sample fleet map")
+        st.map(map_data, latitude="latitude", longitude="longitude", size=80, zoom=11)
+        st.caption("The live point is your browser device. Other points are fixed sample EV coordinates, not live vehicle feeds.")
+
+        st.markdown("### Nearest sample EVs")
+        nearby_rows = []
+        for _, sample_ev in vehicles.iterrows():
+            km = distance_km(live_lat, live_lon, sample_ev.latitude, sample_ev.longitude)
+            nearby_rows.append({
+                "EV ID": sample_ev.vehicle_id,
+                "Distance from your device (km)": round(km, 2),
+                "Battery (%)": int(sample_ev.soc_pct),
+                "Availability": "Available" if sample_ev.available else "Unavailable"
+            })
+        nearby_df = pd.DataFrame(nearby_rows).sort_values("Distance from your device (km)")
+        st.dataframe(nearby_df.head(5), use_container_width=True, hide_index=True)
+        st.caption(
+            "To refresh the GPS reading, press the location button above again and allow the browser "
+            "to provide an updated position. This prototype does not run background tracking when the tab is closed."
+        )
+    else:
+        st.warning(
+            "No GPS location has been received yet. Press the location button above, allow location access, "
+            "and try again. GPS access generally requires HTTPS (or localhost) and a supported browser/device."
+        )
+        st.markdown("### Sample EV fleet locations")
+        st.map(vehicles, latitude="latitude", longitude="longitude", zoom=11)
+        st.caption("These are the original illustrative sample coordinates from the project.")
